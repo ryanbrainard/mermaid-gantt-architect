@@ -1,6 +1,6 @@
 <!--
 PROJECT: Mermaid Gantt Architect
-VERSION: 1.7 (AI-Enhanced + UI Refinement + Improved Draft Logic)
+VERSION: 2.0 (Expandable Live Preview + Focus Auto-Shift + Rapid Task Entry)
 
 DESCRIPTION:
 A single-page application (SPA) for visually designing, editing, and generating Mermaid.js Gantt charts.
@@ -12,7 +12,11 @@ CORE REQUIREMENTS & ARCHITECTURE:
 4. AI Features: 
    - Magic Draft: Uses Gemini to generate plans. Default start: Today.
    - Analysis: Provides PM feedback.
-5. Technical Constraints: Mermaid 'run()' for rendering; exponential backoff for API calls.
+5. Keyboard Workflow: 
+   - Pressing 'Enter' on a task name creates a new dependent task below it.
+   - Clicking "+ Task" or "+ Section" auto-focuses the new input.
+6. Preview Scaling: Users can toggle between 'Standard' and 'Large' preview sizes.
+7. Technical Constraints: Mermaid 'run()' for rendering; exponential backoff for API calls.
 -->
 
 <!DOCTYPE html>
@@ -26,14 +30,20 @@ CORE REQUIREMENTS & ARCHITECTURE:
     <style>
         @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
         body { font-family: 'Inter', sans-serif; }
+        
         .mermaid-container {
             background: #ffffff;
             border-radius: 0.5rem;
-            min-height: 300px;
             display: flex;
             justify-content: center;
             overflow-x: auto;
+            transition: min-height 0.3s ease;
         }
+        
+        /* Size Variants */
+        .preview-standard { min-height: 300px; max-height: 500px; }
+        .preview-large { min-height: 700px; max-height: 1000px; }
+
         ::-webkit-scrollbar { width: 8px; height: 8px; }
         ::-webkit-scrollbar-track { background: #f1f1f1; }
         ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
@@ -141,12 +151,16 @@ CORE REQUIREMENTS & ARCHITECTURE:
                         <h2 class="text-lg font-semibold flex items-center">
                             <span class="mr-2">👁️</span> Live Preview
                         </h2>
-                        <div class="flex gap-2">
+                        <div class="flex gap-4 items-center">
+                            <div class="flex bg-slate-100 p-1 rounded-lg">
+                                <button id="btnSizeStandard" onclick="togglePreviewSize('standard')" class="px-3 py-1 text-[10px] font-bold uppercase rounded-md transition-all bg-white shadow-sm text-indigo-600">Standard</button>
+                                <button id="btnSizeLarge" onclick="togglePreviewSize('large')" class="px-3 py-1 text-[10px] font-bold uppercase rounded-md transition-all text-slate-500 hover:text-slate-700">Large</button>
+                            </div>
                             <button onclick="copyCode()" class="text-xs font-medium text-indigo-600 hover:text-indigo-800 uppercase tracking-wider">Copy Code</button>
                         </div>
                     </div>
                     
-                    <div class="mermaid-container border border-slate-100 p-4 overflow-auto bg-slate-50" id="mermaidOutput">
+                    <div class="mermaid-container border border-slate-100 p-4 overflow-auto bg-slate-50 preview-standard" id="mermaidOutput">
                         <pre class="mermaid" id="mermaidGraph"></pre>
                     </div>
 
@@ -351,6 +365,7 @@ CORE REQUIREMENTS & ARCHITECTURE:
         function closeClearModal() { document.getElementById('clearModal').classList.add('hidden'); }
         function openImportModal() { document.getElementById('importModal').classList.remove('hidden'); }
         function closeImportModal() { document.getElementById('importModal').classList.add('hidden'); }
+        
         function performClearAll() { 
             entities = []; 
             document.getElementById('projectTitle').value = "";
@@ -373,6 +388,68 @@ CORE REQUIREMENTS & ARCHITECTURE:
             }
         }
 
+        /**
+         * Toggles the Live Preview container size.
+         */
+        function togglePreviewSize(size) {
+            const container = document.getElementById('mermaidOutput');
+            const btnStandard = document.getElementById('btnSizeStandard');
+            const btnLarge = document.getElementById('btnSizeLarge');
+            
+            if (size === 'large') {
+                container.classList.remove('preview-standard');
+                container.classList.add('preview-large');
+                btnLarge.classList.add('bg-white', 'shadow-sm', 'text-indigo-600');
+                btnLarge.classList.remove('text-slate-500');
+                btnStandard.classList.remove('bg-white', 'shadow-sm', 'text-indigo-600');
+                btnStandard.classList.add('text-slate-500');
+            } else {
+                container.classList.remove('preview-large');
+                container.classList.add('preview-standard');
+                btnStandard.classList.add('bg-white', 'shadow-sm', 'text-indigo-600');
+                btnStandard.classList.remove('text-slate-500');
+                btnLarge.classList.remove('bg-white', 'shadow-sm', 'text-indigo-600');
+                btnLarge.classList.add('text-slate-500');
+            }
+            updateGantt();
+        }
+
+        /**
+         * Focuses and selects the text of the input field for a specific entity index.
+         */
+        function focusEntityInput(index) {
+            setTimeout(() => {
+                const targetInput = document.querySelector(`.entity-card[data-index="${index}"] input[type="text"]`);
+                if (targetInput) {
+                    targetInput.focus();
+                    targetInput.select();
+                }
+            }, 10);
+        }
+
+        function handleKeydown(e, index) {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                const currentEntity = entities[index];
+                const newId = generateId('t');
+                const newTask = {
+                    type: 'task',
+                    id: newId,
+                    name: '',
+                    status: '',
+                    start: '',
+                    duration: '5d',
+                    dependencies: currentEntity.type === 'task' ? [currentEntity.id] : []
+                };
+                
+                // Insert after current index
+                entities.splice(index + 1, 0, newTask);
+                
+                renderEntities();
+                focusEntityInput(index + 1);
+            }
+        }
+
         function renderEntities(shouldUpdateCodeBox = true) {
             const list = document.getElementById('entityList');
             if (!list) return;
@@ -386,6 +463,8 @@ CORE REQUIREMENTS & ARCHITECTURE:
                 const div = document.createElement('div');
                 div.className = "entity-card p-3 border rounded-lg bg-white " + (entity.type === 'section' ? 'border-indigo-100 bg-indigo-50/50' : 'border-slate-200');
                 div.draggable = true;
+                div.setAttribute('data-index', index);
+                
                 div.addEventListener('dragstart', () => { draggedIndex = index; div.classList.add('dragging'); });
                 div.addEventListener('dragend', () => { div.classList.remove('dragging'); });
                 div.addEventListener('dragover', (e) => e.preventDefault());
@@ -398,18 +477,28 @@ CORE REQUIREMENTS & ARCHITECTURE:
                 });
 
                 if (entity.type === 'section') {
-                    div.innerHTML = `<div class="flex items-center gap-3"><span class="text-[10px] font-bold text-indigo-400 uppercase tracking-widest bg-white px-2 py-0.5 rounded border">Section</span><input type="text" value="${entity.name}" oninput="updateEntity(${index}, 'name', this.value)" class="flex-grow font-bold text-indigo-900 bg-transparent outline-none"><button onclick="removeEntity(${index})" class="text-slate-300 hover:text-slate-500 transition-colors"><svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clip-rule="evenodd" /></svg></button></div>`;
+                    div.innerHTML = `<div class="flex items-center gap-3"><span class="text-[10px] font-bold text-indigo-400 uppercase tracking-widest bg-white px-2 py-0.5 rounded border">Section</span><input type="text" value="${entity.name}" oninput="updateEntity(${index}, 'name', this.value)" onkeydown="handleKeydown(event, ${index})" class="flex-grow font-bold text-indigo-900 bg-transparent outline-none"><button onclick="removeEntity(${index})" class="text-slate-300 hover:text-slate-500 transition-colors"><svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clip-rule="evenodd" /></svg></button></div>`;
                 } else {
                     const others = entities.filter(e => e.type === 'task' && e.id !== entity.id);
-                    div.innerHTML = `<div class="space-y-3"><div class="flex items-center gap-2"><input type="text" value="${entity.name}" oninput="updateEntity(${index}, 'name', this.value)" class="flex-grow font-semibold outline-none"><span class="text-[10px] text-slate-400 uppercase">ID: ${entity.id}</span><button onclick="removeEntity(${index})" class="text-slate-300 hover:text-slate-500 transition-colors"><svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clip-rule="evenodd" /></svg></button></div><div class="grid grid-cols-3 gap-2"><select onchange="updateEntity(${index}, 'status', this.value)" class="text-xs border rounded p-1"><option value="" ${entity.status===''?'selected':''}>Standard</option><option value="done" ${entity.status==='done'?'selected':''}>Done</option><option value="active" ${entity.status==='active'?'selected':''}>Active</option><option value="crit" ${entity.status==='crit'?'selected':''}>Critical</option></select><input type="text" value="${entity.start}" oninput="updateEntity(${index}, 'start', this.value)" class="text-xs border rounded p-1" placeholder="Start Date"><input type="text" value="${entity.duration}" oninput="updateEntity(${index}, 'duration', this.value)" class="text-xs border rounded p-1" placeholder="Duration"></div><div><div class="flex flex-wrap gap-1">${others.map(t => `<button onclick="toggleDependency(${index}, '${t.id}')" class="px-2 py-0.5 rounded-full border text-[10px] ${entity.dependencies.includes(t.id)?'bg-indigo-600 text-white':'bg-slate-50'}">${t.name}</button>`).join('')}</div></div></div>`;
+                    div.innerHTML = `<div class="space-y-3"><div class="flex items-center gap-2"><input type="text" value="${entity.name}" oninput="updateEntity(${index}, 'name', this.value)" onkeydown="handleKeydown(event, ${index})" class="flex-grow font-semibold outline-none"><span class="text-[10px] text-slate-400 uppercase">ID: ${entity.id}</span><button onclick="removeEntity(${index})" class="text-slate-300 hover:text-slate-500 transition-colors"><svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clip-rule="evenodd" /></svg></button></div><div class="grid grid-cols-3 gap-2"><select onchange="updateEntity(${index}, 'status', this.value)" class="text-xs border rounded p-1"><option value="" ${entity.status===''?'selected':''}>Standard</option><option value="done" ${entity.status==='done'?'selected':''}>Done</option><option value="active" ${entity.status==='active'?'selected':''}>Active</option><option value="crit" ${entity.status==='crit'?'selected':''}>Critical</option></select><input type="text" value="${entity.start}" oninput="updateEntity(${index}, 'start', this.value)" class="text-xs border rounded p-1" placeholder="Start Date"><input type="text" value="${entity.duration}" oninput="updateEntity(${index}, 'duration', this.value)" class="text-xs border rounded p-1" placeholder="Duration"></div><div><div class="flex flex-wrap gap-1">${others.map(t => `<button onclick="toggleDependency(${index}, '${t.id}')" class="px-2 py-0.5 rounded-full border text-[10px] ${entity.dependencies.includes(t.id)?'bg-indigo-600 text-white':'bg-slate-50'}">${t.name}</button>`).join('')}</div></div></div>`;
                 }
                 list.appendChild(div);
             });
             updateGantt(shouldUpdateCodeBox);
         }
 
-        function addTask() { entities.push({ type: 'task', id: generateId('t'), name: 'New Task', status: '', start: '', duration: '5d', dependencies: [] }); renderEntities(); }
-        function addSection() { entities.push({ type: 'section', id: generateId('s'), name: 'New Section' }); renderEntities(); }
+        function addTask() { 
+            entities.push({ type: 'task', id: generateId('t'), name: 'New Task', status: '', start: '', duration: '5d', dependencies: [] }); 
+            renderEntities(); 
+            focusEntityInput(entities.length - 1);
+        }
+        
+        function addSection() { 
+            entities.push({ type: 'section', id: generateId('s'), name: 'New Section' }); 
+            renderEntities(); 
+            focusEntityInput(entities.length - 1);
+        }
+
         function removeEntity(idx) { 
             const id = entities[idx].id; 
             entities.splice(idx, 1); 
