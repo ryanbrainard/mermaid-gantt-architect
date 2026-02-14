@@ -1,0 +1,493 @@
+<!--
+PROJECT: Mermaid Gantt Architect
+VERSION: 1.7 (AI-Enhanced + UI Refinement + Improved Draft Logic)
+
+DESCRIPTION:
+A single-page application (SPA) for visually designing, editing, and generating Mermaid.js Gantt charts.
+
+CORE REQUIREMENTS & ARCHITECTURE:
+1. Single File Mandate: All HTML, CSS (Tailwind), and JS reside here.
+2. State Management: The 'entities' array is the source of truth.
+3. Two-Way Sync: UI updates code; Code updates UI (real-time).
+4. AI Features: 
+   - Magic Draft: Uses Gemini to generate plans. Default start: Today.
+   - Analysis: Provides PM feedback.
+5. Technical Constraints: Mermaid 'run()' for rendering; exponential backoff for API calls.
+-->
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mermaid Gantt Architect</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/mermaid/dist/mermaid.min.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+        body { font-family: 'Inter', sans-serif; }
+        .mermaid-container {
+            background: #ffffff;
+            border-radius: 0.5rem;
+            min-height: 300px;
+            display: flex;
+            justify-content: center;
+            overflow-x: auto;
+        }
+        ::-webkit-scrollbar { width: 8px; height: 8px; }
+        ::-webkit-scrollbar-track { background: #f1f1f1; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+
+        .dependency-chip { transition: all 0.2s; }
+        .dependency-chip.active {
+            background-color: #4f46e5;
+            color: white;
+            border-color: #4f46e5;
+        }
+
+        .entity-card { transition: transform 0.2s, box-shadow 0.2s; }
+        .entity-card.dragging { opacity: 0.5; transform: scale(0.98); }
+        .drag-over { border-top: 4px solid #4f46e5 !important; }
+
+        .ai-loading {
+            animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+        }
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: .5; }
+        }
+    </style>
+</head>
+<body class="bg-slate-50 min-h-screen text-slate-900">
+
+    <div class="max-w-7xl mx-auto px-4 py-8">
+        <header class="mb-8 flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-slate-200 pb-6">
+            <div>
+                <h1 class="text-3xl font-bold text-indigo-700">Mermaid Gantt Architect</h1>
+                <p class="text-slate-500">Design and edit professional Gantt charts with live preview.</p>
+            </div>
+            <div class="flex flex-wrap gap-2">
+                <button onclick="openClearModal()" class="bg-white border border-slate-200 text-slate-500 px-4 py-2 rounded-lg text-sm font-semibold shadow-sm hover:bg-red-50 hover:text-red-600 hover:border-red-100 transition-all flex items-center">
+                    🗑️ Clear All
+                </button>
+                <button onclick="openImportModal()" class="bg-white border border-slate-200 text-slate-700 px-4 py-2 rounded-lg text-sm font-semibold shadow-sm hover:bg-slate-50 transition-all flex items-center">
+                    📥 Import Code
+                </button>
+                <button onclick="openAiModal()" class="bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-semibold shadow-sm transition-all flex items-center">
+                    ✨ Magic Draft
+                </button>
+            </div>
+        </header>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-8">
+            <div class="lg:col-span-5 space-y-6">
+                <!-- Project Settings -->
+                <div class="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
+                    <h2 class="text-lg font-semibold mb-4 flex items-center">
+                        <span class="mr-2">⚙️</span> Project Settings
+                    </h2>
+                    <div class="space-y-4">
+                        <div>
+                            <label class="block text-sm font-medium text-slate-700 mb-1">Project Title</label>
+                            <input type="text" id="projectTitle" placeholder="Project Title" 
+                                class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none transition-all">
+                        </div>
+                        <div class="grid grid-cols-2 gap-4">
+                            <div>
+                                <label class="block text-sm font-medium text-slate-700 mb-1">Date Format</label>
+                                <select id="dateFormat" class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none">
+                                    <option value="YYYY-MM-DD">YYYY-MM-DD</option>
+                                    <option value="DD/MM/YYYY">DD/MM/YYYY</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="block text-sm font-medium text-slate-700 mb-1">Excluded Days</label>
+                                <select id="excludes" class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none">
+                                    <option value="none">None</option>
+                                    <option value="weekends">Weekends</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Entity List -->
+                <div class="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
+                    <div class="flex justify-between items-center mb-4">
+                        <div class="flex flex-col">
+                            <h2 class="text-lg font-semibold flex items-center">
+                                <span class="mr-2">📋</span> Project Timeline
+                            </h2>
+                            <span class="text-[10px] text-slate-400 uppercase font-bold">Drag to reorder tasks & sections</span>
+                        </div>
+                        <div class="flex flex-wrap justify-end gap-2">
+                            <button onclick="addSection()" class="bg-slate-100 hover:bg-slate-200 text-slate-700 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors border border-slate-200">
+                                + Section
+                            </button>
+                            <button onclick="addTask()" class="bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1.5 rounded-lg text-sm font-medium transition-colors">
+                                + Task
+                            </button>
+                        </div>
+                    </div>
+                    <div id="entityList" class="space-y-3 max-h-[600px] overflow-y-auto pr-2"></div>
+                </div>
+            </div>
+
+            <!-- Right Panel -->
+            <div class="lg:col-span-7 space-y-6">
+                <div class="bg-white p-6 rounded-xl shadow-sm border border-slate-200 sticky top-8">
+                    <div class="flex justify-between items-center mb-4">
+                        <h2 class="text-lg font-semibold flex items-center">
+                            <span class="mr-2">👁️</span> Live Preview
+                        </h2>
+                        <div class="flex gap-2">
+                            <button onclick="copyCode()" class="text-xs font-medium text-indigo-600 hover:text-indigo-800 uppercase tracking-wider">Copy Code</button>
+                        </div>
+                    </div>
+                    
+                    <div class="mermaid-container border border-slate-100 p-4 overflow-auto bg-slate-50" id="mermaidOutput">
+                        <pre class="mermaid" id="mermaidGraph"></pre>
+                    </div>
+
+                    <div class="mt-6 flex gap-3">
+                         <button onclick="getAiFeedback()" class="flex-grow bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 px-4 py-2 rounded-lg text-sm font-medium transition-colors flex items-center justify-center">
+                            ✨ AI Analyze Timeline
+                        </button>
+                    </div>
+
+                    <div id="aiOutput" class="hidden mt-4 p-4 bg-purple-50 rounded-lg border border-purple-100 text-sm text-purple-900 italic"></div>
+
+                    <div class="mt-6">
+                        <div class="flex justify-between items-end mb-2">
+                            <label class="block text-sm font-medium text-slate-500 uppercase tracking-tight">Editable Mermaid Code</label>
+                            <span class="text-[10px] text-indigo-500 font-bold bg-indigo-50 px-2 py-0.5 rounded">LIVE EDIT ENABLED</span>
+                        </div>
+                        <textarea id="rawCode" spellcheck="false" class="w-full h-48 bg-slate-900 text-indigo-300 font-mono text-xs p-4 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none border border-slate-800 transition-all"></textarea>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modals -->
+    <div id="aiModal" class="hidden fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+        <div class="bg-white w-full max-w-lg rounded-2xl shadow-xl overflow-hidden">
+            <div class="p-6">
+                <h3 class="text-xl font-bold text-slate-900 mb-2 flex items-center">✨ Magic Draft</h3>
+                <p class="text-slate-500 text-sm mb-6">Describe your project, and Gemini will generate a draft timeline for you.</p>
+                <textarea id="aiPrompt" placeholder="e.g., 'A 3-month project to launch a local coffee shop mobile app...'" 
+                    class="w-full h-32 p-4 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none transition-all mb-4"></textarea>
+                <div class="flex justify-end gap-3">
+                    <button onclick="closeAiModal()" class="px-4 py-2 text-slate-600 font-medium hover:bg-slate-50 rounded-lg">Cancel</button>
+                    <button id="generateBtn" onclick="generateMagicPlan()" class="bg-indigo-600 text-white px-6 py-2 rounded-lg font-semibold hover:bg-indigo-700 shadow-lg shadow-indigo-100 transition-all">Generate Plan</button>
+                </div>
+            </div>
+            <div id="modalLoading" class="hidden p-4 bg-indigo-50 flex items-center justify-center gap-3 text-indigo-600">
+                <svg class="animate-spin h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle class="opacity-25" cx="12" cy="12" r="10" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
+                <span class="text-sm font-medium">Gemini is thinking...</span>
+            </div>
+        </div>
+    </div>
+
+    <div id="importModal" class="hidden fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+        <div class="bg-white w-full max-w-2xl rounded-2xl shadow-xl overflow-hidden p-6">
+            <h3 class="text-xl font-bold text-slate-900 mb-2">Import Mermaid Code</h3>
+            <p class="text-slate-500 text-sm mb-4">Paste your Mermaid Gantt code here to populate the editor.</p>
+            <textarea id="importText" placeholder="gantt..." class="w-full h-64 p-4 font-mono text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none transition-all mb-4 bg-slate-50"></textarea>
+            <div class="flex justify-end gap-3">
+                <button onclick="closeImportModal()" class="px-4 py-2 text-slate-600 font-medium hover:bg-slate-50 rounded-lg">Cancel</button>
+                <button onclick="performImport()" class="bg-indigo-600 text-white px-6 py-2 rounded-lg font-semibold hover:bg-indigo-700 transition-all">Import Timeline</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="clearModal" class="hidden fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-[60] flex items-center justify-center p-4">
+        <div class="bg-white w-full max-w-sm rounded-2xl shadow-xl overflow-hidden p-6 text-center">
+            <div class="w-12 h-12 bg-red-100 text-red-600 rounded-full flex items-center justify-center mx-auto mb-4">
+                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>
+            </div>
+            <h3 class="text-lg font-bold text-slate-900 mb-2">Clear everything?</h3>
+            <p class="text-slate-500 text-sm mb-6">This will reset the title, settings, and all tasks. This action cannot be undone.</p>
+            <div class="flex flex-col gap-2">
+                <button onclick="performClearAll()" class="w-full bg-red-600 text-white py-2 rounded-lg font-semibold hover:bg-red-700 transition-colors text-sm">Yes, Clear Everything</button>
+                <button onclick="closeClearModal()" class="w-full text-slate-600 py-2 font-medium hover:bg-slate-50 rounded-lg transition-colors text-sm">Cancel</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const apiKey = "";
+        const GEMINI_MODEL = "gemini-2.5-flash-preview-09-2025";
+        
+        let entities = [];
+        let draggedIndex = null;
+        let isSyncingFromCode = false; 
+
+        mermaid.initialize({ startOnLoad: false, theme: 'default', securityLevel: 'loose' });
+
+        function generateId(prefix = '', listToCompare = entities) {
+            const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+            const letters = 'abcdefghijklmnopqrstuvwxyz'; 
+            let result = prefix + letters.charAt(Math.floor(Math.random() * letters.length));
+            for (let i = 0; i < 4; i++) { result += chars.charAt(Math.floor(Math.random() * chars.length)); }
+            if (listToCompare && listToCompare.some(e => e.id === result)) {
+                return generateId(prefix, listToCompare);
+            }
+            return result;
+        }
+
+        async function callGemini(userQuery, systemPrompt, responseMimeType = "text/plain", schema = null) {
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${apiKey}`;
+            const payload = {
+                contents: [{ parts: [{ text: userQuery }] }],
+                systemInstruction: { parts: [{ text: systemPrompt }] },
+                generationConfig: { responseMimeType: responseMimeType }
+            };
+            if (schema) payload.generationConfig.responseSchema = schema;
+
+            let lastError;
+            for (let i = 0; i < 5; i++) {
+                try {
+                    const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)});
+                    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                    const result = await response.json();
+                    return result.candidates?.[0]?.content?.parts?.[0]?.text;
+                } catch (err) { lastError = err; await new Promise(r => setTimeout(r, Math.pow(2, i) * 1000)); }
+            }
+            throw lastError;
+        }
+
+        async function generateMagicPlan() {
+            const prompt = document.getElementById('aiPrompt').value;
+            if (!prompt) return;
+            const modalLoading = document.getElementById('modalLoading');
+            const generateBtn = document.getElementById('generateBtn');
+            modalLoading.classList.remove('hidden');
+            generateBtn.disabled = true;
+
+            const today = new Date().toISOString().split('T')[0];
+            const systemPrompt = `PM Consultant. Current date: ${today}. 
+            Task: Generate a project plan Gantt JSON.
+            Constraint: Durations MUST use Mermaid suffixes (e.g., '3d', '2w', '10h'). 
+            Constraint: The root task (or first task of first section) MUST have a 'start' date of '${today}'.
+            Object Schema: { projectTitle: string, timeline: [{ type: "section"|"task", name: string, duration?: string, start?: string, dependencies_indices?: number[] }] }.`;
+
+            try {
+                const response = await callGemini(prompt, systemPrompt, "application/json");
+                const data = JSON.parse(response);
+                document.getElementById('projectTitle').value = data.projectTitle;
+                const newEntities = [];
+                const indexToIdMap = {};
+                data.timeline.forEach((item, idx) => {
+                    const id = generateId(item.type === 'section' ? 's' : 't', newEntities);
+                    indexToIdMap[idx] = id;
+                    if (item.type === 'section') {
+                        newEntities.push({ type: 'section', id, name: item.name });
+                    } else {
+                        newEntities.push({ 
+                            type: 'task', 
+                            id, 
+                            name: item.name, 
+                            status: '', 
+                            start: item.start || (idx === 0 ? today : ''), 
+                            duration: item.duration || '3d', 
+                            dependencies: (item.dependencies_indices || []).map(d => indexToIdMap[d]).filter(id => !!id) 
+                        });
+                    }
+                });
+                entities = newEntities;
+                renderEntities();
+                closeAiModal();
+            } catch (err) { alert("Generation failed."); }
+            finally { modalLoading.classList.add('hidden'); generateBtn.disabled = false; }
+        }
+
+        async function getAiFeedback() {
+            const aiOutput = document.getElementById('aiOutput');
+            aiOutput.classList.remove('hidden');
+            aiOutput.innerText = "✨ Analyzing...";
+            try {
+                const feedback = await callGemini(generateMermaidCode(), "PM Consultant. Feedback on Gantt in 3 bullets.");
+                aiOutput.innerText = feedback;
+            } catch (err) { aiOutput.innerText = "Analysis failed."; }
+        }
+
+        function parseMermaidCode(code) {
+            const lines = code.split('\n').map(l => l.trim()).filter(l => l.length > 0);
+            const newEntities = [];
+            let currentTitle = document.getElementById('projectTitle').value;
+            let currentDF = document.getElementById('dateFormat').value;
+            let currentEx = document.getElementById('excludes').value;
+
+            lines.forEach(line => {
+                const lower = line.toLowerCase();
+                if (lower.startsWith('title ')) currentTitle = line.substring(6).trim();
+                else if (lower.startsWith('dateformat ')) currentDF = line.substring(11).trim().split(/\s+/)[0];
+                else if (lower.startsWith('excludes ')) currentEx = line.substring(9).trim();
+                else if (lower.startsWith('section ')) {
+                    newEntities.push({ type: 'section', id: generateId('s', newEntities), name: line.substring(8).trim() });
+                } else if (line.includes(':')) {
+                    const [namePart, attrPart] = line.split(':').map(s => s.trim());
+                    const attrs = attrPart.split(',').map(a => a.trim());
+                    let id = '', status = '', start = '', duration = '', deps = [];
+                    attrs.forEach(attr => {
+                        const aLow = attr.toLowerCase();
+                        if (['done', 'active', 'crit', 'milestone'].includes(aLow)) status = aLow;
+                        else if (aLow.startsWith('after ')) deps = attr.substring(6).trim().split(/\s+/);
+                        else if (/^\d{4}-\d{2}-\d{2}$/.test(attr)) start = attr;
+                        else if (/\d+\s*[wdhm]/i.test(attr)) duration = attr;
+                        else if (!id && attr.trim().length > 0) id = attr.trim();
+                    });
+                    newEntities.push({ type: 'task', id: id || generateId('t', newEntities), name: namePart, status, start, duration: duration || '3d', dependencies: deps });
+                }
+            });
+            return { entities: newEntities, title: currentTitle, dateFormat: currentDF, excludes: currentEx };
+        }
+
+        function openAiModal() { document.getElementById('aiModal').classList.remove('hidden'); }
+        function closeAiModal() { document.getElementById('aiModal').classList.add('hidden'); }
+        function openClearModal() { document.getElementById('clearModal').classList.remove('hidden'); }
+        function closeClearModal() { document.getElementById('clearModal').classList.add('hidden'); }
+        function openImportModal() { document.getElementById('importModal').classList.remove('hidden'); }
+        function closeImportModal() { document.getElementById('importModal').classList.add('hidden'); }
+        function performClearAll() { 
+            entities = []; 
+            document.getElementById('projectTitle').value = "";
+            document.getElementById('dateFormat').value = "YYYY-MM-DD";
+            document.getElementById('excludes').value = "none";
+            document.getElementById('aiOutput').classList.add('hidden');
+            renderEntities(); 
+            closeClearModal(); 
+        }
+
+        function performImport() {
+            const result = parseMermaidCode(document.getElementById('importText').value);
+            if (result.entities.length > 0) {
+                document.getElementById('projectTitle').value = result.title;
+                document.getElementById('dateFormat').value = result.dateFormat;
+                document.getElementById('excludes').value = result.excludes;
+                entities = result.entities;
+                renderEntities();
+                closeImportModal();
+            }
+        }
+
+        function renderEntities(shouldUpdateCodeBox = true) {
+            const list = document.getElementById('entityList');
+            if (!list) return;
+            list.innerHTML = '';
+            
+            if (entities.length === 0) {
+                list.innerHTML = '<div class="py-12 text-center text-slate-300 italic text-sm border-2 border-dashed border-slate-100 rounded-xl">Your timeline is empty.</div>';
+            }
+
+            entities.forEach((entity, index) => {
+                const div = document.createElement('div');
+                div.className = "entity-card p-3 border rounded-lg bg-white " + (entity.type === 'section' ? 'border-indigo-100 bg-indigo-50/50' : 'border-slate-200');
+                div.draggable = true;
+                div.addEventListener('dragstart', () => { draggedIndex = index; div.classList.add('dragging'); });
+                div.addEventListener('dragend', () => { div.classList.remove('dragging'); });
+                div.addEventListener('dragover', (e) => e.preventDefault());
+                div.addEventListener('drop', () => {
+                    if (draggedIndex !== null && draggedIndex !== index) {
+                        const item = entities.splice(draggedIndex, 1)[0];
+                        entities.splice(index, 0, item);
+                        renderEntities();
+                    }
+                });
+
+                if (entity.type === 'section') {
+                    div.innerHTML = `<div class="flex items-center gap-3"><span class="text-[10px] font-bold text-indigo-400 uppercase tracking-widest bg-white px-2 py-0.5 rounded border">Section</span><input type="text" value="${entity.name}" oninput="updateEntity(${index}, 'name', this.value)" class="flex-grow font-bold text-indigo-900 bg-transparent outline-none"><button onclick="removeEntity(${index})" class="text-slate-300 hover:text-slate-500 transition-colors"><svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clip-rule="evenodd" /></svg></button></div>`;
+                } else {
+                    const others = entities.filter(e => e.type === 'task' && e.id !== entity.id);
+                    div.innerHTML = `<div class="space-y-3"><div class="flex items-center gap-2"><input type="text" value="${entity.name}" oninput="updateEntity(${index}, 'name', this.value)" class="flex-grow font-semibold outline-none"><span class="text-[10px] text-slate-400 uppercase">ID: ${entity.id}</span><button onclick="removeEntity(${index})" class="text-slate-300 hover:text-slate-500 transition-colors"><svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clip-rule="evenodd" /></svg></button></div><div class="grid grid-cols-3 gap-2"><select onchange="updateEntity(${index}, 'status', this.value)" class="text-xs border rounded p-1"><option value="" ${entity.status===''?'selected':''}>Standard</option><option value="done" ${entity.status==='done'?'selected':''}>Done</option><option value="active" ${entity.status==='active'?'selected':''}>Active</option><option value="crit" ${entity.status==='crit'?'selected':''}>Critical</option></select><input type="text" value="${entity.start}" oninput="updateEntity(${index}, 'start', this.value)" class="text-xs border rounded p-1" placeholder="Start Date"><input type="text" value="${entity.duration}" oninput="updateEntity(${index}, 'duration', this.value)" class="text-xs border rounded p-1" placeholder="Duration"></div><div><div class="flex flex-wrap gap-1">${others.map(t => `<button onclick="toggleDependency(${index}, '${t.id}')" class="px-2 py-0.5 rounded-full border text-[10px] ${entity.dependencies.includes(t.id)?'bg-indigo-600 text-white':'bg-slate-50'}">${t.name}</button>`).join('')}</div></div></div>`;
+                }
+                list.appendChild(div);
+            });
+            updateGantt(shouldUpdateCodeBox);
+        }
+
+        function addTask() { entities.push({ type: 'task', id: generateId('t'), name: 'New Task', status: '', start: '', duration: '5d', dependencies: [] }); renderEntities(); }
+        function addSection() { entities.push({ type: 'section', id: generateId('s'), name: 'New Section' }); renderEntities(); }
+        function removeEntity(idx) { 
+            const id = entities[idx].id; 
+            entities.splice(idx, 1); 
+            entities.forEach(e => { if(e.dependencies) e.dependencies = e.dependencies.filter(d => d !== id); });
+            renderEntities(); 
+        }
+        function toggleDependency(idx, depId) {
+            const task = entities[idx];
+            const i = task.dependencies.indexOf(depId);
+            if (i === -1) task.dependencies.push(depId); else task.dependencies.splice(i, 1);
+            renderEntities();
+        }
+        function updateEntity(idx, field, val) { entities[idx][field] = val; updateGantt(); }
+
+        function generateMermaidCode() {
+            const title = document.getElementById('projectTitle').value || 'Untitled Project';
+            const df = document.getElementById('dateFormat').value || 'YYYY-MM-DD';
+            const ex = document.getElementById('excludes').value;
+            let code = `gantt\n    title ${title}\n    dateFormat ${df}\n`;
+            if (ex !== 'none') code += `    excludes ${ex}\n`;
+            code += `\n`;
+            entities.forEach(e => {
+                if (e.type === 'section') code += `    section ${e.name}\n`;
+                else {
+                    const parts = [];
+                    if (e.status) parts.push(e.status);
+                    parts.push(e.id);
+                    if (e.dependencies.length > 0) parts.push(`after ${e.dependencies.join(' ')}`);
+                    else if (e.start) parts.push(e.start);
+                    else parts.push(' ');
+                    parts.push(e.duration);
+                    code += `    ${e.name} :${parts.join(', ')}\n`;
+                }
+            });
+            return code;
+        }
+
+        async function updateGantt(shouldUpdateCodeBox = true) {
+            if (isSyncingFromCode) return;
+            const code = generateMermaidCode();
+            if (shouldUpdateCodeBox) document.getElementById('rawCode').value = code;
+            const output = document.getElementById('mermaidOutput');
+            try {
+                output.innerHTML = `<pre class="mermaid">${code}</pre>`;
+                await mermaid.run();
+            } catch (err) { output.innerHTML = `<div class="p-4 text-red-600 bg-red-50 text-xs">Renderer Error.</div>`; }
+        }
+
+        document.getElementById('rawCode').oninput = async function(e) {
+            isSyncingFromCode = true;
+            const code = e.target.value;
+            const result = parseMermaidCode(code);
+            if (result.entities.length >= 0) {
+                entities = result.entities;
+                document.getElementById('projectTitle').value = result.title;
+                document.getElementById('dateFormat').value = result.dateFormat;
+                document.getElementById('excludes').value = result.excludes;
+                renderEntities(false);
+                const output = document.getElementById('mermaidOutput');
+                try {
+                    output.innerHTML = `<pre class="mermaid">${code}</pre>`;
+                    await mermaid.run();
+                } catch (err) { }
+            }
+            isSyncingFromCode = false;
+        };
+
+        function copyCode() {
+            const ta = document.createElement("textarea");
+            ta.value = document.getElementById('rawCode').value;
+            document.body.appendChild(ta); ta.select(); document.execCommand("copy"); document.body.removeChild(ta);
+        }
+
+        document.getElementById('projectTitle').oninput = updateGantt;
+        document.getElementById('dateFormat').onchange = updateGantt;
+        document.getElementById('excludes').onchange = updateGantt;
+
+        window.onload = () => { entities = []; renderEntities(); };
+    </script>
+</body>
+</html>
